@@ -1,0 +1,5 @@
+{
+  "risk_overrides": {
+    "aws_security_group": { "ingress": "MEDIUM" }
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "resources": [
+    {
+      "resource_type": "aws_security_group",
+      "id": "sg-0a1b2c3d4e5f67890",
+      "attributes": {
+        "name": "web-sg",
+        "description": "Allow HTTP/HTTPS from the internet",
+        "ingress": [
+          { "from_port": 80, "to_port": 80, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"] },
+          { "from_port": 443, "to_port": 443, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"] },
+          { "from_port": 22, "to_port": 22, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"] }
+        ],
+        "egress": [
+          { "from_port": 0, "to_port": 0, "protocol": "-1", "cidr_blocks": ["0.0.0.0/0"] }
+        ],
+        "tags": { "Environment": "production", "ManagedBy": "terraform" }
+      }
+    },
+    {
+      "resource_type": "aws_s3_bucket",
+      "id": "acme-prod-data-bucket",
+      "attributes": {
+        "acl": "public-read",
+        "versioning": true,
+        "tags": { "Environment": "production", "ManagedBy": "terraform" }
+      }
+    },
+    {
+      "resource_type": "aws_iam_role",
+      "id": "deploy-role",
+      "attributes": {
+        "assume_role_policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}",
+        "managed_policy_arns": ["arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"],
+        "tags": { "Environment": "production", "Owner": "platform-team" }
+      }
+    },
+    {
+      "resource_type": "aws_db_instance",
+      "id": "acme-prod-db",
+      "attributes": {
+        "instance_class": "db.t3.medium",
+        "publicly_accessible": false,
+        "backup_retention_period": 7,
+        "tags": { "Environment": "production" }
+      }
+    },
+    {
+      "resource_type": "aws_security_group",
+      "id": "sg-0debug000000000001",
+      "attributes": {
+        "name": "manual-debug-access",
+        "description": "Temporary access opened by on-call for debugging",
+        "ingress": [
+          { "from_port": 0, "to_port": 65535, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"] }
+        ],
+        "egress": [],
+        "tags": { "Owner": "on-call" }
+      }
+    }
+  ]
+}
