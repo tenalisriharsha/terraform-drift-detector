@@ -1,10 +1,12 @@
+import io
 import json
 import subprocess
 import sys
 
 import pytest
 
-from tfdrift import __version__
+from tfdrift import __version__, aws_scanner
+from tfdrift.aws_scanner import AwsScannerError
 from tfdrift.cli import main
 
 
@@ -220,3 +222,169 @@ def test_installed_console_script_matches_readme_quick_start(examples_dir):
 
     assert result.returncode == 1
     assert "Drift detected: 5 finding(s)" in result.stdout
+
+
+# --- tfdrift scan ------------------------------------------------------------
+
+
+def test_scan_prints_snapshot_json_to_stdout_by_default(monkeypatch, capsys):
+    snapshot = {"resources": [{"resource_type": "aws_s3_bucket", "id": "b1", "attributes": {}}]}
+    monkeypatch.setattr(aws_scanner, "scan", lambda **kwargs: snapshot)
+
+    exit_code = main(["scan"])
+    out = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert json.loads(out) == snapshot
+
+
+def test_scan_passes_region_profile_and_resource_types_through(monkeypatch, capsys):
+    captured = {}
+
+    def fake_scan(resource_types=None, region=None, profile=None):
+        captured["resource_types"] = resource_types
+        captured["region"] = region
+        captured["profile"] = profile
+        return {"resources": []}
+
+    monkeypatch.setattr(aws_scanner, "scan", fake_scan)
+
+    exit_code = main(
+        [
+            "scan",
+            "--region",
+            "us-west-2",
+            "--profile",
+            "prod",
+            "--resource-type",
+            "aws_security_group",
+            "--resource-type",
+            "aws_s3_bucket",
+        ]
+    )
+    capsys.readouterr()
+
+    assert exit_code == 0
+    assert captured == {
+        "resource_types": ["aws_security_group", "aws_s3_bucket"],
+        "region": "us-west-2",
+        "profile": "prod",
+    }
+
+
+def test_scan_output_flag_writes_file_and_prints_message_to_stderr(monkeypatch, tmp_path, capsys):
+    snapshot = {
+        "resources": [
+            {"resource_type": "aws_s3_bucket", "id": "b1", "attributes": {}},
+            {"resource_type": "aws_s3_bucket", "id": "b2", "attributes": {}},
+        ]
+    }
+    monkeypatch.setattr(aws_scanner, "scan", lambda **kwargs: snapshot)
+    out_file = tmp_path / "live.json"
+
+    exit_code = main(["scan", "--output", str(out_file)])
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert captured.out == ""
+    assert f"Wrote 2 resource(s) to {out_file}" in captured.err
+    assert json.loads(out_file.read_text()) == snapshot
+
+
+def test_scan_rejects_unknown_resource_type_flag(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(["scan", "--resource-type", "aws_lambda_function"])
+    assert exc_info.value.code == 2
+
+
+def test_scan_reports_aws_scanner_error_with_exit_code_2(monkeypatch, capsys):
+    def fake_scan(**kwargs):
+        raise AwsScannerError("boto3 is required for 'tfdrift scan'. Install it with: pip install 'tfdrift[aws]'")
+
+    monkeypatch.setattr(aws_scanner, "scan", fake_scan)
+
+    exit_code = main(["scan"])
+    err = capsys.readouterr().err
+
+    assert exit_code == 2
+    assert "error:" in err
+    assert "pip install 'tfdrift[aws]'" in err
+
+
+class _FakePaginator:
+    def __init__(self, pages):
+        self._pages = pages
+
+    def paginate(self, **kwargs):
+        return iter(self._pages)
+
+
+class _FakeEc2Client:
+    def __init__(self, sg_pages):
+        self._sg_pages = sg_pages
+
+    def get_paginator(self, op_name):
+        assert op_name == "describe_security_groups"
+        return _FakePaginator(self._sg_pages)
+
+
+class _FakeBoto3Session:
+    def __init__(self, region_name=None, profile_name=None):
+        self._clients = {
+            "ec2": _FakeEc2Client(
+                sg_pages=[
+                    {
+                        "SecurityGroups": [
+                            {
+                                "GroupId": "sg-0a1b2c3d4e5f67890",
+                                "Description": "Allow HTTP/HTTPS from the internet",
+                                "IpPermissions": [
+                                    {"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+                                    {"IpProtocol": "tcp", "FromPort": 443, "ToPort": 443, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+                                    {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+                                ],
+                                "IpPermissionsEgress": [
+                                    {"IpProtocol": "-1", "FromPort": 0, "ToPort": 0, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}
+                                ],
+                                "Tags": [{"Key": "Environment", "Value": "production"}, {"Key": "ManagedBy", "Value": "terraform"}],
+                            }
+                        ]
+                    }
+                ]
+            )
+        }
+
+    def client(self, service_name):
+        return self._clients[service_name]
+
+
+def test_scan_pipes_into_diff_end_to_end(monkeypatch, examples_dir, capsys):
+    """Headline workflow from the README: 'tfdrift scan | tfdrift diff state -'.
+
+    Runs the real cli/aws_scanner/live/differ/risk code paths end to end;
+    only the external boto3 dependency is swapped for a fake that returns
+    AWS-API-shaped data (the same seam aws_scanner.py's own docstring says
+    it was designed for), matching the known drift already captured by the
+    bundled live_resources.json fixture: a third ingress rule (port 22)
+    opened outside of Terraform on the 'web' security group.
+    """
+
+    fake_boto3 = type("FakeBoto3Module", (), {"Session": _FakeBoto3Session})
+    monkeypatch.setattr(aws_scanner, "boto3", fake_boto3)
+    monkeypatch.setattr(aws_scanner, "ClientError", Exception)
+
+    scan_exit = main(["scan", "--resource-type", "aws_security_group"])
+    snapshot_json = capsys.readouterr().out
+    assert scan_exit == 0
+
+    snapshot = json.loads(snapshot_json)
+    assert snapshot["resources"][0]["id"] == "sg-0a1b2c3d4e5f67890"
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(snapshot_json))
+    diff_exit = main(["diff", str(examples_dir / "terraform.tfstate"), "-"])
+    out = capsys.readouterr().out
+
+    assert diff_exit == 1
+    assert "Drift detected" in out
+    assert "'ingress' differs" in out
+    assert "[HIGH]" in out
