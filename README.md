@@ -20,13 +20,23 @@ tfdrift diff examples/terraform.tfstate examples/live_resources.json
 
 That command runs entirely offline against the two JSON files in `examples/` and prints a risk-grouped drift report. No AWS credentials are needed to try it.
 
+To compare against your own AWS account instead of the bundled example, install the `aws` extra and scan:
+
+```bash
+pip install -e '.[aws]'
+tfdrift scan --region us-east-1 > live.json
+tfdrift diff path/to/terraform.tfstate live.json
+```
+
 ## Preview
 
+![CLI help listing all commands](docs/screenshots/00-help.png)
 ![parse command output](docs/screenshots/01-parse.png)
 ![diff report with drift](docs/screenshots/02-diff-report.png)
 ![diff report as JSON](docs/screenshots/03-diff-json.png)
 ![clean diff, no drift](docs/screenshots/04-diff-clean.png)
 ![diff with a risk-override config applied](docs/screenshots/05-config-override.png)
+![scan command failing without AWS credentials configured](docs/screenshots/06-scan-no-credentials.png)
 
 ## How it works
 
@@ -38,7 +48,7 @@ Live AWS snapshot    ──┘
 ```
 
 1. **State parser** (`tfdrift.state_parser`) reads a Terraform state file (format version 4) and normalizes every managed resource instance into a `Resource(resource_type, resource_id, address, attributes)`.
-2. **Live snapshot parser** (`tfdrift.live`) reads a JSON snapshot of what actually exists in AWS right now, in the same normalized shape. Today that snapshot is a hand-written or scripted file; an AWS scanner that produces it directly via boto3 is planned (see `PROGRESS.md`).
+2. **Live snapshot parser** (`tfdrift.live`) reads a JSON snapshot of what actually exists in AWS right now, in the same normalized shape. That snapshot can be a hand-written/scripted file, or produced directly from AWS by `tfdrift scan` (`tfdrift.aws_scanner`).
 3. **Diff engine** (`tfdrift.differ`) matches resources between the two by their cloud resource ID and produces one of three findings per difference:
    - `MODIFIED` — the resource exists in both, but an attribute differs.
    - `UNMANAGED` — the resource exists in AWS but isn't in Terraform state at all.
@@ -69,6 +79,25 @@ tfdrift diff examples/terraform.tfstate examples/live_resources.json --fail-on H
 
 Exit status is `1` if any drift at or above `--fail-on` (default `LOW`, i.e. any drift at all) was found, and `0` otherwise — so `diff` can gate a CI job without parsing its output.
 
+`livefile` can be `-` to read the snapshot from stdin, so `tfdrift scan` can pipe straight into `diff` without an intermediate file:
+
+```bash
+tfdrift scan | tfdrift diff examples/terraform.tfstate -
+```
+
+### `tfdrift scan`
+
+Scan live AWS resources into a snapshot JSON document. Requires the `aws` extra (`pip install -e '.[aws]'`) and AWS credentials resolved the usual boto3 way (environment variables, a named profile, an instance role, or an assumed role configured in `~/.aws/config`).
+
+```bash
+tfdrift scan                                    # scan everything, print JSON to stdout
+tfdrift scan --region us-west-2 --profile prod  # explicit region/profile
+tfdrift scan --resource-type aws_security_group --resource-type aws_s3_bucket
+tfdrift scan --output live.json                 # write to a file instead of stdout
+```
+
+Scanning covers the same five resource types `tfdrift.risk` has tuned rules for: `aws_security_group`, `aws_s3_bucket`, `aws_iam_role`, `aws_instance`, `aws_db_instance`. The IAM identity running `tfdrift scan` needs read-only permissions for each service being scanned (e.g. `ec2:Describe*`, `s3:GetBucket*`/`s3:ListAllMyBuckets`, `iam:ListRoles`/`iam:ListAttachedRolePolicies`/`iam:ListRolePolicies`/`iam:GetRolePolicy`/`iam:ListRoleTags`, `rds:DescribeDBInstances`).
+
 ### Risk override config
 
 ```json
@@ -95,7 +124,7 @@ Exit status is `1` if any drift at or above `--fail-on` (default `LOW`, i.e. any
 
 ## Status
 
-Phase 1 (project scaffold, state parsing, drift diff engine, risk classification, CLI) is complete. AWS live scanning, Slack/GitHub reporters, and scheduled execution are planned next — see [PROGRESS.md](PROGRESS.md) for the full build plan and current state.
+Project scaffold, state parsing, the drift diff engine, risk classification, the CLI (`parse`/`diff`), and the `scan` command's AWS live-resource scanner are complete. Slack/GitHub drift reporters and scheduled execution are planned next — see [PROGRESS.md](PROGRESS.md) for the full build plan and current state.
 
 ## License
 
