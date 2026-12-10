@@ -37,6 +37,9 @@ tfdrift diff path/to/terraform.tfstate live.json
 ![clean diff, no drift](docs/screenshots/04-diff-clean.png)
 ![diff with a risk-override config applied](docs/screenshots/05-config-override.png)
 ![scan command failing without AWS credentials configured](docs/screenshots/06-scan-no-credentials.png)
+![report command help listing GitHub/Slack flags](docs/screenshots/07-report-help.png)
+![report command delivering a drift report to a Slack webhook](docs/screenshots/08-report-slack-delivered.png)
+![report command failing fast when a GitHub token is missing](docs/screenshots/09-report-github-missing-token.png)
 
 ## How it works
 
@@ -98,6 +101,22 @@ tfdrift scan --output live.json                 # write to a file instead of std
 
 Scanning covers the same five resource types `tfdrift.risk` has tuned rules for: `aws_security_group`, `aws_s3_bucket`, `aws_iam_role`, `aws_instance`, `aws_db_instance`. The IAM identity running `tfdrift scan` needs read-only permissions for each service being scanned (e.g. `ec2:Describe*`, `s3:GetBucket*`/`s3:ListAllMyBuckets`, `iam:ListRoles`/`iam:ListAttachedRolePolicies`/`iam:ListRolePolicies`/`iam:GetRolePolicy`/`iam:ListRoleTags`, `rds:DescribeDBInstances`).
 
+### `tfdrift report <statefile> <livefile>`
+
+Run the same comparison as `diff`, print the report, and optionally deliver it to a GitHub issue and/or a Slack channel. Both deliveries are opt-in and independent — give either, both, or neither:
+
+```bash
+tfdrift report examples/terraform.tfstate examples/live_resources.json
+tfdrift report examples/terraform.tfstate examples/live_resources.json \
+  --github-issue myorg/myrepo --github-token "$GITHUB_TOKEN"
+tfdrift report examples/terraform.tfstate examples/live_resources.json \
+  --slack-webhook-url "$SLACK_WEBHOOK_URL"
+```
+
+- `--github-issue owner/repo` opens or updates a GitHub issue summarizing the current drift. Repeated runs update the same issue (found by the `tfdrift-report` label, configurable with `--github-label`) instead of opening duplicates. Needs a token with `repo` (or `issues:write`) scope, via `--github-token` or the `GITHUB_TOKEN` env var.
+- `--slack-webhook-url URL` posts a formatted summary to a Slack [incoming webhook](https://api.slack.com/messaging/webhooks). The URL can also come from the `SLACK_WEBHOOK_URL` env var.
+- Same `--config` and `--fail-on` flags as `diff`, and the same exit-status behavior (`1` if drift at or above `--fail-on` was found), so `report` can replace `diff` in a scheduled job without losing the CI-gating behavior.
+
 ### Risk override config
 
 ```json
@@ -124,7 +143,7 @@ Scanning covers the same five resource types `tfdrift.risk` has tuned rules for:
 
 ## Status
 
-Project scaffold, state parsing, the drift diff engine, risk classification, the CLI (`parse`/`diff`), and the `scan` command's AWS live-resource scanner are complete. Slack/GitHub drift reporters and scheduled execution are planned next — see [PROGRESS.md](PROGRESS.md) for the full build plan and current state.
+Project scaffold, state parsing, the drift diff engine, risk classification, the full CLI (`parse`/`diff`/`scan`/`report`), the AWS live-resource scanner, and the GitHub issue / Slack webhook reporters are complete. Scheduled execution (a GitHub Actions cron workflow) is planned next — see [PROGRESS.md](PROGRESS.md) for the full build plan and current state.
 
 ## License
 
