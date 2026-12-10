@@ -17,16 +17,23 @@ Commands
     (``pip install 'tfdrift[aws]'``) and AWS credentials (via profile, env
     vars, or an assumed role -- anything boto3 itself resolves).
 
+``tfdrift report STATEFILE LIVEFILE``
+    Run the same comparison as ``diff``, print the report, and optionally
+    deliver it to a GitHub issue (``--github-issue owner/repo``) and/or a
+    Slack incoming webhook (``--slack-webhook-url``). Either, both, or
+    neither may be given; with neither, it behaves like ``diff``.
+
 ``parse`` and ``diff`` accept ``--json`` for machine-readable output.
-``diff`` exits with status 1 if any drift at or above ``--fail-on``
-(default: LOW, i.e. any drift) was found, and 0 otherwise -- so it can gate
-a CI job.
+``diff`` and ``report`` exit with status 1 if any drift at or above
+``--fail-on`` (default: LOW, i.e. any drift) was found, and 0 otherwise --
+so either can gate a CI job.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -37,6 +44,7 @@ from .config import ConfigError, load_risk_overrides
 from .differ import compute_drift
 from .live import LiveSnapshotError, parse_live, parse_live_file
 from .models import Drift, Resource, RiskLevel
+from .reporters import github, slack
 from .state_parser import StateParseError, parse_state_file
 
 
@@ -79,6 +87,37 @@ def build_parser() -> argparse.ArgumentParser:
         help="Limit scanning to this resource type; repeatable. Default: scan all supported types.",
     )
     scan_cmd.add_argument("--output", help="Write the snapshot JSON to this file instead of stdout")
+
+    report_cmd = subparsers.add_parser(
+        "report",
+        help="Compare state against a live snapshot and deliver the drift report to GitHub/Slack",
+    )
+    report_cmd.add_argument("statefile", help="Path to a Terraform state (.tfstate) JSON file")
+    report_cmd.add_argument(
+        "livefile", help="Path to a live AWS resource snapshot JSON file, or '-' to read it from stdin"
+    )
+    report_cmd.add_argument("--config", help="Path to a tfdrift config file with risk overrides")
+    report_cmd.add_argument(
+        "--fail-on",
+        choices=[level.value for level in RiskLevel],
+        default=RiskLevel.LOW.value,
+        help="Exit with status 1 if drift at or above this risk level is found (default: LOW, i.e. any drift)",
+    )
+    report_cmd.add_argument(
+        "--github-issue", metavar="OWNER/REPO", help="Open or update a GitHub issue summarizing the drift report"
+    )
+    report_cmd.add_argument(
+        "--github-token", help="GitHub token for --github-issue (defaults to the GITHUB_TOKEN env var)"
+    )
+    report_cmd.add_argument(
+        "--github-label",
+        default=github.DEFAULT_LABEL,
+        help=f"Label used to find/create the drift-report issue (default: {github.DEFAULT_LABEL})",
+    )
+    report_cmd.add_argument(
+        "--slack-webhook-url",
+        help="Post the drift report to this Slack incoming webhook URL (defaults to the SLACK_WEBHOOK_URL env var)",
+    )
 
     return parser
 
@@ -131,33 +170,33 @@ def _print_drift_report(drifts: list[Drift]) -> None:
         print()
 
 
+def _load_drifts(statefile: str, livefile: str, config: str | None) -> list[Drift]:
+    """Parse state/live inputs and compute drift; shared by ``diff`` and ``report``.
+
+    Raises ``StateParseError``, ``LiveSnapshotError``, or ``ConfigError`` on
+    bad input -- callers are expected to catch those and print ``error: ...``.
+    """
+    tf_resources = parse_state_file(statefile)
+
+    if livefile == "-":
+        try:
+            raw = json.loads(sys.stdin.read())
+        except json.JSONDecodeError as exc:
+            raise LiveSnapshotError(f"stdin is not valid JSON: {exc}") from exc
+        live_resources = parse_live(raw)
+    else:
+        live_resources = parse_live_file(livefile)
+
+    risk_overrides = load_risk_overrides(config)
+    return compute_drift(tf_resources, live_resources, risk_overrides=risk_overrides)
+
+
 def cmd_diff(args: argparse.Namespace) -> int:
     try:
-        tf_resources = parse_state_file(args.statefile)
-    except StateParseError as exc:
+        drifts = _load_drifts(args.statefile, args.livefile, args.config)
+    except (StateParseError, LiveSnapshotError, ConfigError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-
-    try:
-        if args.livefile == "-":
-            try:
-                raw = json.loads(sys.stdin.read())
-            except json.JSONDecodeError as exc:
-                raise LiveSnapshotError(f"stdin is not valid JSON: {exc}") from exc
-            live_resources = parse_live(raw)
-        else:
-            live_resources = parse_live_file(args.livefile)
-    except LiveSnapshotError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-
-    try:
-        risk_overrides = load_risk_overrides(args.config)
-    except ConfigError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-
-    drifts = compute_drift(tf_resources, live_resources, risk_overrides=risk_overrides)
 
     if args.json:
         print(json.dumps([d.to_dict() for d in drifts], indent=2, default=str))
@@ -189,6 +228,47 @@ def cmd_scan(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_report(args: argparse.Namespace) -> int:
+    try:
+        drifts = _load_drifts(args.statefile, args.livefile, args.config)
+    except (StateParseError, LiveSnapshotError, ConfigError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    _print_drift_report(drifts)
+
+    if args.github_issue:
+        token = args.github_token or os.environ.get("GITHUB_TOKEN")
+        if not token:
+            print(
+                "error: --github-issue requires a token (--github-token or the GITHUB_TOKEN env var)",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            issue = github.upsert_drift_issue(
+                args.github_issue, drifts, token=token, label=args.github_label
+            )
+        except github.GithubReporterError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print(f"GitHub issue {issue['tfdrift_action']}: {issue['html_url']}", file=sys.stderr)
+
+    webhook_url = args.slack_webhook_url or os.environ.get("SLACK_WEBHOOK_URL")
+    if webhook_url:
+        try:
+            slack.post_drift_report(webhook_url, drifts)
+        except slack.SlackReporterError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        print("Posted drift report to Slack", file=sys.stderr)
+
+    threshold = RiskLevel(args.fail_on)
+    if any(d.risk.rank >= threshold.rank for d in drifts):
+        return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -199,6 +279,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cmd_diff(args)
     if args.command == "scan":
         return cmd_scan(args)
+    if args.command == "report":
+        return cmd_report(args)
 
     parser.print_help()
     return 2
