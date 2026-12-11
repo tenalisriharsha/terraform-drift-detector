@@ -14,3 +14,4 @@ venv/
 htmlcov/
 .DS_Store
 *.tfstate.backup
+.tfdrift/
