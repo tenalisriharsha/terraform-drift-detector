@@ -1,0 +1,66 @@
+# Runs `tfdrift scan | tfdrift report` on a schedule against real AWS
+# credentials obtained via OIDC (no long-lived AWS keys in repo secrets).
+#
+# Required setup before enabling this workflow in your own repo:
+#   - An IAM role trusting GitHub's OIDC provider for this repo, with
+#     read-only permissions for the resource types you scan
+#     (see "Supported resource types" in README.md), its ARN stored as
+#     the AWS_DRIFT_ROLE_ARN secret.
+#   - `terraform.tfstate` below pointing at your real Terraform state file
+#     (or a step added before "Scan AWS and report drift" that fetches it
+#     from your Terraform backend, e.g. `terraform state pull`).
+#   - Optionally the SLACK_WEBHOOK_URL secret and an AWS_REGION repo/org
+#     variable (defaults to us-east-1).
+#   - .tfdrift/ is git-ignored by default; drop it from .gitignore if you
+#     want the history file committed back by this workflow, as below.
+name: Scheduled drift report
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write
+  contents: write
+  issues: write
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tfdrift with the AWS extra
+        run: pip install -e '.[aws]'
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DRIFT_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Scan AWS and report drift
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          tfdrift scan | tfdrift report terraform.tfstate - \
+            --history-file .tfdrift/history.json \
+            --github-issue "${{ github.repository }}" \
+            --fail-on HIGH
+        continue-on-error: true
+
+      - name: Persist drift history
+        run: |
+          git config user.name "tfdrift-bot"
+          git config user.email "tfdrift-bot@users.noreply.github.com"
+          if ! git diff --quiet -- .tfdrift/history.json; then
+            git add .tfdrift/history.json
+            git commit -m "chore: update drift history"
+            git push
+          fi
