@@ -1,5 +1,8 @@
+import json
+
 import pytest
 
+from tfdrift import history
 from tfdrift.cli import main
 from tfdrift.reporters import github, slack
 
@@ -276,6 +279,279 @@ def test_report_fail_on_gates_exit_code_even_when_reporters_succeed(examples_dir
     assert exit_code == 1  # 3 HIGH findings in the bundled fixture
 
 
+# --- History-file dedup -------------------------------------------------------
+
+
+def test_report_history_file_first_run_delivers_and_creates_file(examples_dir, monkeypatch, tmp_path, capsys):
+    slack_calls = []
+    monkeypatch.setattr(slack, "post_drift_report", lambda url, drifts: slack_calls.append(drifts))
+    history_file = tmp_path / "history.json"
+
+    exit_code = main(
+        [
+            "report",
+            str(examples_dir / "terraform.tfstate"),
+            str(examples_dir / "live_resources.json"),
+            "--slack-webhook-url",
+            "https://hooks.slack.test/services/T0/B0/XXXX",
+            "--history-file",
+            str(history_file),
+        ]
+    )
+    err = capsys.readouterr().err
+
+    assert exit_code == 1
+    assert "Posted drift report to Slack" in err
+    assert len(slack_calls) == 1
+    assert history_file.exists()
+    raw = json.loads(history_file.read_text())
+    assert len(raw["fingerprints"]) == 5  # one per finding in the bundled fixture
+
+
+def test_report_history_file_second_run_with_same_drift_skips_delivery(
+    examples_dir, monkeypatch, tmp_path, capsys
+):
+    slack_calls = []
+    monkeypatch.setattr(slack, "post_drift_report", lambda url, drifts: slack_calls.append(drifts))
+    history_file = tmp_path / "history.json"
+    args = [
+        "report",
+        str(examples_dir / "terraform.tfstate"),
+        str(examples_dir / "live_resources.json"),
+        "--slack-webhook-url",
+        "https://hooks.slack.test/services/T0/B0/XXXX",
+        "--history-file",
+        str(history_file),
+    ]
+
+    first_exit = main(args)
+    capsys.readouterr()
+    second_exit = main(args)
+    second_err = capsys.readouterr().err
+
+    assert first_exit == 1
+    assert second_exit == 1  # --fail-on exit status is unaffected by delivery being skipped
+    assert len(slack_calls) == 1  # not called a second time
+    assert "No new or changed drift since the last recorded run" in second_err
+    assert "skipping GitHub/Slack delivery" in second_err
+
+
+def test_report_history_file_second_run_still_prints_full_console_report(
+    examples_dir, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr(slack, "post_drift_report", lambda url, drifts: None)
+    history_file = tmp_path / "history.json"
+    args = [
+        "report",
+        str(examples_dir / "terraform.tfstate"),
+        str(examples_dir / "live_resources.json"),
+        "--slack-webhook-url",
+        "https://hooks.slack.test/services/T0/B0/XXXX",
+        "--history-file",
+        str(history_file),
+    ]
+
+    main(args)
+    capsys.readouterr()
+    main(args)
+    second_out = capsys.readouterr().out
+
+    assert "Drift detected: 5 finding(s)" in second_out
+    assert "[HIGH] (3)" in second_out
+
+
+def test_report_history_file_emptied_when_drift_resolved(examples_dir, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(slack, "post_drift_report", lambda url, drifts: None)
+    history_file = tmp_path / "history.json"
+
+    main(
+        [
+            "report",
+            str(examples_dir / "terraform.tfstate"),
+            str(examples_dir / "live_resources.json"),
+            "--slack-webhook-url",
+            "https://hooks.slack.test/services/T0/B0/XXXX",
+            "--history-file",
+            str(history_file),
+        ]
+    )
+    capsys.readouterr()
+
+    exit_code = main(
+        [
+            "report",
+            str(examples_dir / "terraform.tfstate"),
+            str(examples_dir / "live_resources_matching.json"),
+            "--slack-webhook-url",
+            "https://hooks.slack.test/services/T0/B0/XXXX",
+            "--history-file",
+            str(history_file),
+        ]
+    )
+    capsys.readouterr()
+
+    assert exit_code == 0
+    raw = json.loads(history_file.read_text())
+    assert raw["fingerprints"] == {}
+
+
+def test_report_history_file_recurring_drift_treated_as_new_again(
+    examples_dir, monkeypatch, tmp_path, capsys
+):
+    """A finding that disappears (fixture goes clean) and later reappears
+    with the same values must be delivered again, not silently suppressed
+    forever -- per the behavior documented in README.md and PROGRESS.md."""
+    slack_calls = []
+    monkeypatch.setattr(slack, "post_drift_report", lambda url, drifts: slack_calls.append(drifts))
+    history_file = tmp_path / "history.json"
+    drifted_args = [
+        "report",
+        str(examples_dir / "terraform.tfstate"),
+        str(examples_dir / "live_resources.json"),
+        "--slack-webhook-url",
+        "https://hooks.slack.test/services/T0/B0/XXXX",
+        "--history-file",
+        str(history_file),
+    ]
+    clean_args = [
+        "report",
+        str(examples_dir / "terraform.tfstate"),
+        str(examples_dir / "live_resources_matching.json"),
+        "--slack-webhook-url",
+        "https://hooks.slack.test/services/T0/B0/XXXX",
+        "--history-file",
+        str(history_file),
+    ]
+
+    main(drifted_args)  # 1: delivers
+    capsys.readouterr()
+    main(drifted_args)  # 2: dedup, skipped
+    capsys.readouterr()
+    main(clean_args)  # 3: nothing to report, history emptied
+    capsys.readouterr()
+    main(drifted_args)  # 4: same drift as run 1, but history is empty -> new again
+    capsys.readouterr()
+
+    assert len(slack_calls) == 2
+
+
+def test_report_history_file_value_change_is_treated_as_new(examples_dir, monkeypatch, tmp_path, capsys):
+    slack_calls = []
+    monkeypatch.setattr(slack, "post_drift_report", lambda url, drifts: slack_calls.append(drifts))
+    history_file = tmp_path / "history.json"
+
+    main(
+        [
+            "report",
+            str(examples_dir / "terraform.tfstate"),
+            str(examples_dir / "live_resources.json"),
+            "--slack-webhook-url",
+            "https://hooks.slack.test/services/T0/B0/XXXX",
+            "--history-file",
+            str(history_file),
+        ]
+    )
+    capsys.readouterr()
+
+    # Hand-edit history to claim one finding had a different live_value than
+    # it actually currently has, simulating "value changed again" rather
+    # than re-running the scanner against a third fixture.
+    raw = json.loads(history_file.read_text())
+    tampered = {f"not-a-real-fingerprint-{i}": v for i, v in enumerate(raw["fingerprints"].values())}
+    history_file.write_text(json.dumps({"fingerprints": tampered}))
+
+    exit_code = main(
+        [
+            "report",
+            str(examples_dir / "terraform.tfstate"),
+            str(examples_dir / "live_resources.json"),
+            "--slack-webhook-url",
+            "https://hooks.slack.test/services/T0/B0/XXXX",
+            "--history-file",
+            str(history_file),
+        ]
+    )
+    capsys.readouterr()
+
+    assert exit_code == 1
+    assert len(slack_calls) == 2  # none of the tampered fingerprints match -> treated as all-new
+
+
+def test_report_history_file_malformed_json_errors_with_exit_code_2(examples_dir, tmp_path, capsys):
+    history_file = tmp_path / "history.json"
+    history_file.write_text("{not valid json")
+
+    exit_code = main(
+        [
+            "report",
+            str(examples_dir / "terraform.tfstate"),
+            str(examples_dir / "live_resources.json"),
+            "--history-file",
+            str(history_file),
+        ]
+    )
+    err = capsys.readouterr().err
+
+    assert exit_code == 2
+    assert "error:" in err
+
+
+def test_report_without_history_file_delivers_every_run_and_writes_no_file(
+    examples_dir, monkeypatch, tmp_path, capsys
+):
+    """Regression guard for the documented fallback: omitting --history-file
+    must behave exactly as it did before the flag existed."""
+    slack_calls = []
+    monkeypatch.setattr(slack, "post_drift_report", lambda url, drifts: slack_calls.append(drifts))
+    history_file = tmp_path / "history.json"
+    args = [
+        "report",
+        str(examples_dir / "terraform.tfstate"),
+        str(examples_dir / "live_resources.json"),
+        "--slack-webhook-url",
+        "https://hooks.slack.test/services/T0/B0/XXXX",
+    ]
+
+    main(args)
+    capsys.readouterr()
+    main(args)
+    capsys.readouterr()
+
+    assert len(slack_calls) == 2
+    assert not history_file.exists()
+
+
+def test_report_history_file_parent_directory_is_created_on_first_run(
+    examples_dir, monkeypatch, tmp_path, capsys
+):
+    """Headline scenario for the shipped scheduled workflow
+    (.github/workflows/drift-schedule.yml): it points --history-file at
+    '.tfdrift/history.json' and documents that '.tfdrift/ is git-ignored by
+    default', meaning that directory does not exist on a fresh checkout.
+    README.md and PROGRESS.md both promise the history file 'is created if
+    it doesn't exist' on first use -- that has to include its parent
+    directory, or the very first scheduled run crashes.
+    """
+    monkeypatch.setattr(slack, "post_drift_report", lambda url, drifts: None)
+    history_file = tmp_path / ".tfdrift" / "history.json"
+
+    exit_code = main(
+        [
+            "report",
+            str(examples_dir / "terraform.tfstate"),
+            str(examples_dir / "live_resources.json"),
+            "--slack-webhook-url",
+            "https://hooks.slack.test/services/T0/B0/XXXX",
+            "--history-file",
+            str(history_file),
+        ]
+    )
+    capsys.readouterr()
+
+    assert exit_code in (0, 1, 2)  # must not raise an unhandled exception
+    assert history_file.exists()
+
+
 # --- End-to-end: real HTTP, none of tfdrift's own modules mocked -------------
 
 
@@ -361,3 +637,36 @@ def test_report_end_to_end_github_create_then_update_across_two_runs(
     # Both runs target the same issue number -- no duplicate was opened.
     assert received[1]["method"] == "POST"
     assert received[3]["path"] == "/repos/owner/repo/issues/42"
+
+
+def test_report_history_file_end_to_end_second_run_sends_no_http_request(
+    examples_dir, tmp_path, http_stub_server, capsys
+):
+    """Headline workflow from README.md/PROGRESS.md: a scheduled job using
+    --history-file must not re-post to Slack on a run where nothing
+    changed. Runs cli/differ/risk/history/reporters.slack/reporters.format
+    for real against a local stub server; a second HTTP request arriving
+    at all is the failure signature this test guards against."""
+    base_url, received = http_stub_server([(200, "ok")])
+    history_file = tmp_path / "history.json"
+    args = [
+        "report",
+        str(examples_dir / "terraform.tfstate"),
+        str(examples_dir / "live_resources.json"),
+        "--slack-webhook-url",
+        f"{base_url}/services/T000/B000/XXXX",
+        "--history-file",
+        str(history_file),
+    ]
+
+    first_exit = main(args)
+    first_err = capsys.readouterr().err
+    second_exit = main(args)
+    second_err = capsys.readouterr().err
+
+    assert first_exit == 1
+    assert second_exit == 1
+    assert "Posted drift report to Slack" in first_err
+    assert "No new or changed drift" in second_err
+    assert "Posted drift report to Slack" not in second_err
+    assert len(received) == 1  # the webhook stub only ever saw the first run's POST
