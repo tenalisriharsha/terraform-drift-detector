@@ -21,7 +21,10 @@ Commands
     Run the same comparison as ``diff``, print the report, and optionally
     deliver it to a GitHub issue (``--github-issue owner/repo``) and/or a
     Slack incoming webhook (``--slack-webhook-url``). Either, both, or
-    neither may be given; with neither, it behaves like ``diff``.
+    neither may be given; with neither, it behaves like ``diff``. With
+    ``--history-file``, delivery is skipped on runs where every finding was
+    already reported last time, so a scheduled job doesn't reopen issues or
+    re-post to Slack for drift that hasn't changed.
 
 ``parse`` and ``diff`` accept ``--json`` for machine-readable output.
 ``diff`` and ``report`` exit with status 1 if any drift at or above
@@ -40,6 +43,7 @@ from typing import Sequence
 
 from . import __version__
 from . import aws_scanner
+from . import history
 from .config import ConfigError, load_risk_overrides
 from .differ import compute_drift
 from .live import LiveSnapshotError, parse_live, parse_live_file
@@ -117,6 +121,16 @@ def build_parser() -> argparse.ArgumentParser:
     report_cmd.add_argument(
         "--slack-webhook-url",
         help="Post the drift report to this Slack incoming webhook URL (defaults to the SLACK_WEBHOOK_URL env var)",
+    )
+    report_cmd.add_argument(
+        "--history-file",
+        help=(
+            "Path to a JSON file tracking previously-reported drift. When given, "
+            "--github-issue/--slack-webhook-url only fire if drift is new or changed "
+            "since the last run recorded there; the file is created if it doesn't exist "
+            "and updated after every run. Without this flag, every run reports in full, "
+            "same as before."
+        ),
     )
 
     return parser
@@ -237,7 +251,23 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     _print_drift_report(drifts)
 
-    if args.github_issue:
+    skip_delivery = False
+    if args.history_file:
+        try:
+            seen = history.load_history(args.history_file)
+        except history.HistoryError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        new_drifts = history.filter_new(drifts, seen)
+        if not new_drifts:
+            skip_delivery = True
+            print(
+                "No new or changed drift since the last recorded run; skipping GitHub/Slack delivery",
+                file=sys.stderr,
+            )
+        history.save_history(args.history_file, drifts, seen)
+
+    if args.github_issue and not skip_delivery:
         token = args.github_token or os.environ.get("GITHUB_TOKEN")
         if not token:
             print(
@@ -255,7 +285,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         print(f"GitHub issue {issue['tfdrift_action']}: {issue['html_url']}", file=sys.stderr)
 
     webhook_url = args.slack_webhook_url or os.environ.get("SLACK_WEBHOOK_URL")
-    if webhook_url:
+    if webhook_url and not skip_delivery:
         try:
             slack.post_drift_report(webhook_url, drifts)
         except slack.SlackReporterError as exc:
