@@ -40,6 +40,8 @@ tfdrift diff path/to/terraform.tfstate live.json
 ![report command help listing GitHub/Slack flags](docs/screenshots/07-report-help.png)
 ![report command delivering a drift report to a Slack webhook](docs/screenshots/08-report-slack-delivered.png)
 ![report command failing fast when a GitHub token is missing](docs/screenshots/09-report-github-missing-token.png)
+![report --history-file delivering on the first run](docs/screenshots/10-history-first-run.png)
+![report --history-file skipping delivery for unchanged drift on the next run](docs/screenshots/11-history-dedup-skip.png)
 
 ## How it works
 
@@ -115,7 +117,19 @@ tfdrift report examples/terraform.tfstate examples/live_resources.json \
 
 - `--github-issue owner/repo` opens or updates a GitHub issue summarizing the current drift. Repeated runs update the same issue (found by the `tfdrift-report` label, configurable with `--github-label`) instead of opening duplicates. Needs a token with `repo` (or `issues:write`) scope, via `--github-token` or the `GITHUB_TOKEN` env var.
 - `--slack-webhook-url URL` posts a formatted summary to a Slack [incoming webhook](https://api.slack.com/messaging/webhooks). The URL can also come from the `SLACK_WEBHOOK_URL` env var.
+- `--history-file PATH` tracks which findings were already delivered, so a scheduled run doesn't reopen an issue or re-post to Slack for drift that hasn't changed since last time:
+
+  ```bash
+  tfdrift report examples/terraform.tfstate examples/live_resources.json \
+    --history-file .tfdrift/history.json --slack-webhook-url "$SLACK_WEBHOOK_URL"
+  ```
+
+  The file is created on first use and rewritten after every run. A finding is "new" (and triggers delivery) the first time it's seen, and again if it disappears and later reappears, or if its value changes again after being reported — but a run where every finding already appears in the file skips GitHub/Slack delivery entirely (the console report is still printed in full, and the exit status still reflects `--fail-on` either way). Omit the flag to report in full every run, as before.
 - Same `--config` and `--fail-on` flags as `diff`, and the same exit-status behavior (`1` if drift at or above `--fail-on` was found), so `report` can replace `diff` in a scheduled job without losing the CI-gating behavior.
+
+### Running on a schedule
+
+[`.github/workflows/drift-schedule.yml`](.github/workflows/drift-schedule.yml) is a template GitHub Actions workflow that runs `tfdrift scan | tfdrift report` hourly via `workflow_dispatch`/`cron`, authenticating to AWS over OIDC (no long-lived AWS keys in repo secrets) and committing the updated `--history-file` back to the repo so dedup persists between runs. It needs a few things filled in for your own repo — see the comments at the top of the file: an IAM role ARN trusting GitHub's OIDC provider, the path to your real Terraform state (or a step to pull it from your backend), and optionally a Slack webhook secret.
 
 ### Risk override config
 
@@ -143,7 +157,7 @@ tfdrift report examples/terraform.tfstate examples/live_resources.json \
 
 ## Status
 
-Project scaffold, state parsing, the drift diff engine, risk classification, the full CLI (`parse`/`diff`/`scan`/`report`), the AWS live-resource scanner, and the GitHub issue / Slack webhook reporters are complete. Scheduled execution (a GitHub Actions cron workflow) is planned next — see [PROGRESS.md](PROGRESS.md) for the full build plan and current state.
+Project scaffold, state parsing, the drift diff engine, risk classification, the full CLI (`parse`/`diff`/`scan`/`report`), the AWS live-resource scanner, the GitHub issue / Slack webhook reporters, drift-history dedup (`--history-file`), and a template scheduled GitHub Actions workflow are all complete. See [PROGRESS.md](PROGRESS.md) for the full build plan and current state.
 
 ## License
 
