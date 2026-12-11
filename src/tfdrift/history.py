@@ -81,4 +81,6 @@ def save_history(path: str | Path, drifts: list[Drift], history: dict[str, str])
 
     now = datetime.now(timezone.utc).isoformat()
     fingerprints = {fingerprint(d): history.get(fingerprint(d), now) for d in drifts}
-    Path(path).write_text(json.dumps({"fingerprints": fingerprints}, indent=2, sort_keys=True) + "\n")
+    file = Path(path)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps({"fingerprints": fingerprints}, indent=2, sort_keys=True) + "\n")
