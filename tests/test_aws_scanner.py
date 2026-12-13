@@ -274,7 +274,7 @@ def test_scan_iam_roles_collects_policies_and_tags():
     assert len(resources) == 1
     role = resources[0]
     assert role["resource_type"] == "aws_iam_role"
-    assert role["id"] == "arn:aws:iam::123456789012:role/deploy-role"
+    assert role["id"] == "deploy-role"
     assert role["attributes"]["description"] == "CI deploy role"
     assert role["attributes"]["assume_role_policy"] == {"Version": "2012-10-17"}
     assert role["attributes"]["managed_policy_arns"] == ["arn:aws:iam::aws:policy/PowerUserAccess"]
@@ -350,6 +350,7 @@ def test_scan_rds_instances_normalizes_attributes():
             {
                 "DBInstances": [
                     {
+                        "DBInstanceIdentifier": "prod-db",
                         "DBInstanceArn": "arn:aws:rds:us-east-1:123:db:prod-db",
                         "DBInstanceClass": "db.t3.medium",
                         "PubliclyAccessible": False,
@@ -365,13 +366,88 @@ def test_scan_rds_instances_normalizes_attributes():
     assert len(resources) == 1
     db = resources[0]
     assert db["resource_type"] == "aws_db_instance"
-    assert db["id"] == "arn:aws:rds:us-east-1:123:db:prod-db"
+    assert db["id"] == "prod-db"
     assert db["attributes"] == {
         "instance_class": "db.t3.medium",
         "publicly_accessible": False,
         "backup_retention_period": 7,
         "tags": {"Environment": "production"},
     }
+
+
+# --- scanned ids must match Terraform state ids (issue #4) ------------------
+
+
+def test_scanned_iam_role_and_rds_instance_ids_match_terraform_state_and_cause_no_drift(examples_dir):
+    """A scanned IAM role/RDS instance that otherwise matches
+    examples/terraform.tfstate exactly must produce zero drift findings for
+    that resource, not a spurious MISSING+UNMANAGED pair.
+
+    Terraform state stores the role name / DB instance identifier as 'id'
+    for these two resource types (see examples/terraform.tfstate), not the
+    ARN, so the scanner's live id must match that rather than the ARN.
+
+    The assume-role-policy attribute is passed through pre-formatted as the
+    same JSON string stored in terraform.tfstate, since the real dict-vs-
+    JSON-string shape mismatch for that field is unrelated to issue #4 and
+    would otherwise mask the id-matching bug under test with an unrelated
+    MODIFIED drift.
+    """
+
+    from tfdrift.differ import compute_drift
+    from tfdrift.live import parse_live
+    from tfdrift.state_parser import parse_state_file
+
+    iam = FakeIamClient(
+        role_pages=[
+            {
+                "Roles": [
+                    {
+                        "RoleName": "deploy-role",
+                        "Arn": "arn:aws:iam::123456789012:role/deploy-role",
+                        "AssumeRolePolicyDocument": (
+                            '{"Version":"2012-10-17","Statement":[{"Effect":"Allow",'
+                            '"Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+                        ),
+                    }
+                ]
+            }
+        ],
+        attached_by_role={"deploy-role": [{"PolicyArn": "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess"}]},
+        inline_names_by_role={"deploy-role": []},
+        inline_docs_by_role={},
+        tags_by_role={"deploy-role": [{"Key": "Environment", "Value": "production"}]},
+    )
+    rds = FakeRdsClient(
+        db_pages=[
+            {
+                "DBInstances": [
+                    {
+                        "DBInstanceIdentifier": "acme-prod-db",
+                        "DBInstanceArn": "arn:aws:rds:us-east-1:123456789012:db:acme-prod-db",
+                        "DBInstanceClass": "db.t3.medium",
+                        "PubliclyAccessible": False,
+                        "BackupRetentionPeriod": 7,
+                        "TagList": [{"Key": "Environment", "Value": "production"}],
+                    }
+                ]
+            }
+        ]
+    )
+    session = FakeSession({"iam": iam, "rds": rds})
+
+    scanned = aws_scanner.scan_iam_roles(session) + aws_scanner.scan_rds_instances(session)
+    live_resources = parse_live({"resources": scanned})
+
+    tf_resources = [
+        r
+        for r in parse_state_file(examples_dir / "terraform.tfstate")
+        if r.resource_type in ("aws_iam_role", "aws_db_instance")
+    ]
+
+    drifts = compute_drift(tf_resources, live_resources)
+
+    assert drifts == []
 
 
 # --- scan() orchestration -----------------------------------------------------
@@ -397,7 +473,9 @@ def _all_fake_clients():
             inline_docs_by_role={},
             tags_by_role={},
         ),
-        "rds": FakeRdsClient(db_pages=[{"DBInstances": [{"DBInstanceArn": "arn:db1"}]}]),
+        "rds": FakeRdsClient(
+            db_pages=[{"DBInstances": [{"DBInstanceIdentifier": "db1", "DBInstanceArn": "arn:db1"}]}]
+        ),
     }
 
 
