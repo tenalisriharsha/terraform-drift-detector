@@ -291,6 +291,25 @@ def test_scan_output_flag_writes_file_and_prints_message_to_stderr(monkeypatch, 
     assert json.loads(out_file.read_text()) == snapshot
 
 
+def test_scan_output_flag_creates_missing_parent_directories(monkeypatch, tmp_path, capsys):
+    snapshot = {
+        "resources": [
+            {"resource_type": "aws_s3_bucket", "id": "b1", "attributes": {}},
+        ]
+    }
+    monkeypatch.setattr(aws_scanner, "scan", lambda **kwargs: snapshot)
+    out_file = tmp_path / "reports" / "2026-01-01" / "live.json"
+    assert not out_file.parent.exists()
+
+    exit_code = main(["scan", "--output", str(out_file)])
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert captured.out == ""
+    assert f"Wrote 1 resource(s) to {out_file}" in captured.err
+    assert json.loads(out_file.read_text()) == snapshot
+
+
 def test_scan_rejects_unknown_resource_type_flag(capsys):
     with pytest.raises(SystemExit) as exc_info:
         main(["scan", "--resource-type", "aws_lambda_function"])
