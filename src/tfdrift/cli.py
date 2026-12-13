@@ -234,7 +234,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
     output_json = json.dumps(snapshot, indent=2, default=str)
     if args.output:
-        Path(args.output).write_text(output_json + "\n")
+        output_path = Path(args.output)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(output_json + "\n")
         print(f"Wrote {len(snapshot['resources'])} resource(s) to {args.output}", file=sys.stderr)
     else:
         print(output_json)
