@@ -137,7 +137,7 @@ def scan_iam_roles(session: Any) -> list[dict[str, Any]]:
             resources.append(
                 {
                     "resource_type": "aws_iam_role",
-                    "id": role["Arn"],
+                    "id": role["RoleName"],
                     "attributes": {
                         "description": role.get("Description", ""),
                         "assume_role_policy": role.get("AssumeRolePolicyDocument"),
@@ -189,7 +189,7 @@ def scan_rds_instances(session: Any) -> list[dict[str, Any]]:
             resources.append(
                 {
                     "resource_type": "aws_db_instance",
-                    "id": db["DBInstanceArn"],
+                    "id": db["DBInstanceIdentifier"],
                     "attributes": {
                         "instance_class": db.get("DBInstanceClass"),
                         "publicly_accessible": db.get("PubliclyAccessible"),
