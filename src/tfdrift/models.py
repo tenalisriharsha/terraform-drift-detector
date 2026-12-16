@@ -4,7 +4,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, Optional
+
+
+def _risk_rank(other: object) -> Optional[int]:
+    """Risk rank of a level name or ``RiskLevel``, or ``None`` for anything else.
+
+    A plain ``str`` is coerced only when it is exactly a level name, so an
+    unknown string keeps the dunder's ``NotImplemented`` contract.
+    """
+    if isinstance(other, RiskLevel):
+        return other.rank
+    if isinstance(other, str):
+        try:
+            return RiskLevel(other).rank
+        except ValueError:
+            return None
+    return None
 
 
 class RiskLevel(str, Enum):
@@ -18,10 +34,31 @@ class RiskLevel(str, Enum):
     def rank(self) -> int:
         return {RiskLevel.LOW: 0, RiskLevel.MEDIUM: 1, RiskLevel.HIGH: 2}[self]
 
-    def __lt__(self, other: "RiskLevel") -> bool:
-        if not isinstance(other, RiskLevel):
+    # Every comparison coerces a plain level name before comparing, so the
+    # ranking is used instead of the alphabetical order ``str`` would give.
+    def __lt__(self, other: object) -> bool:
+        rank = _risk_rank(other)
+        if rank is None:
             return NotImplemented
-        return self.rank < other.rank
+        return self.rank < rank
+
+    def __le__(self, other: object) -> bool:
+        rank = _risk_rank(other)
+        if rank is None:
+            return NotImplemented
+        return self.rank <= rank
+
+    def __gt__(self, other: object) -> bool:
+        rank = _risk_rank(other)
+        if rank is None:
+            return NotImplemented
+        return self.rank > rank
+
+    def __ge__(self, other: object) -> bool:
+        rank = _risk_rank(other)
+        if rank is None:
+            return NotImplemented
+        return self.rank >= rank
 
 
 class DriftType(str, Enum):
