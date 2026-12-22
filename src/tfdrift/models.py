@@ -18,10 +18,39 @@ class RiskLevel(str, Enum):
     def rank(self) -> int:
         return {RiskLevel.LOW: 0, RiskLevel.MEDIUM: 1, RiskLevel.HIGH: 2}[self]
 
-    def __lt__(self, other: "RiskLevel") -> bool:
-        if not isinstance(other, RiskLevel):
+    def _coerce(self, other: object) -> "RiskLevel | None":
+        if isinstance(other, RiskLevel):
+            return other
+        if isinstance(other, str):
+            try:
+                return RiskLevel(other)
+            except ValueError:
+                return None
+        return None
+
+    def __lt__(self, other: object) -> bool:
+        coerced = self._coerce(other)
+        if coerced is None:
             return NotImplemented
-        return self.rank < other.rank
+        return self.rank < coerced.rank
+
+    def __le__(self, other: object) -> bool:
+        coerced = self._coerce(other)
+        if coerced is None:
+            return NotImplemented
+        return self.rank <= coerced.rank
+
+    def __gt__(self, other: object) -> bool:
+        coerced = self._coerce(other)
+        if coerced is None:
+            return NotImplemented
+        return self.rank > coerced.rank
+
+    def __ge__(self, other: object) -> bool:
+        coerced = self._coerce(other)
+        if coerced is None:
+            return NotImplemented
+        return self.rank >= coerced.rank
 
 
 class DriftType(str, Enum):
