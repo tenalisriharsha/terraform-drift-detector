@@ -20,6 +20,21 @@ def test_risk_level_lt_rejects_non_risk_level():
     assert RiskLevel.LOW.__lt__("not a risk level") is NotImplemented
 
 
+def test_risk_level_operator_against_plain_string_matching_a_member_uses_rank():
+    assert not (RiskLevel.HIGH < "LOW")
+    assert "LOW" < RiskLevel.HIGH
+    assert RiskLevel.LOW < "MEDIUM"
+    assert not ("HIGH" < RiskLevel.MEDIUM)
+
+
+def test_sorted_mixed_risk_level_and_string_list_orders_by_rank():
+    assert sorted([RiskLevel.HIGH, "LOW", RiskLevel.MEDIUM]) == [
+        "LOW",
+        RiskLevel.MEDIUM,
+        RiskLevel.HIGH,
+    ]
+
+
 def test_risk_level_is_plain_string_value():
     assert RiskLevel.HIGH.value == "HIGH"
     assert RiskLevel.HIGH == "HIGH"
