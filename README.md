@@ -129,7 +129,7 @@ tfdrift report examples/terraform.tfstate examples/live_resources.json \
 
 ### Running on a schedule
 
-[`.github/workflows/drift-schedule.yml`](.github/workflows/drift-schedule.yml) is a template GitHub Actions workflow that runs `tfdrift scan | tfdrift report` hourly via `workflow_dispatch`/`cron`, authenticating to AWS over OIDC (no long-lived AWS keys in repo secrets) and committing the updated `--history-file` back to the repo so dedup persists between runs. It needs a few things filled in for your own repo — see the comments at the top of the file: an IAM role ARN trusting GitHub's OIDC provider, the path to your real Terraform state (or a step to pull it from your backend), and optionally a Slack webhook secret.
+[`.github/workflows/drift-schedule.yml`](.github/workflows/drift-schedule.yml) is a template GitHub Actions workflow that runs `tfdrift scan | tfdrift report` hourly via `workflow_dispatch`/`cron`, authenticating to AWS over OIDC (no long-lived AWS keys in repo secrets) and committing the updated `--history-file` back to the repo so dedup persists between runs. Until the `AWS_DRIFT_ROLE_ARN` secret is set, each run skips the scan and says so. It needs a few things filled in for your own repo — see the comments at the top of the file: an IAM role ARN trusting GitHub's OIDC provider, the path to your real Terraform state (or a step to pull it from your backend), and optionally a Slack webhook secret.
 
 ### Risk override config
 

@@ -1,7 +1,8 @@
 # Runs `tfdrift scan | tfdrift report` on a schedule against real AWS
 # credentials obtained via OIDC (no long-lived AWS keys in repo secrets).
 #
-# Required setup before enabling this workflow in your own repo:
+# Required setup before this workflow scans anything (without the role ARN
+# each run skips the scan and succeeds):
 #   - An IAM role trusting GitHub's OIDC provider for this repo, with
 #     read-only permissions for the resource types you scan
 #     (see "Supported resource types" in README.md), its ARN stored as
@@ -29,22 +30,41 @@ jobs:
   drift:
     runs-on: ubuntu-latest
     steps:
+      # Until the role is configured there is nothing to scan, so the run
+      # ends here as a success and says why instead of failing every hour.
+      - name: Check AWS setup
+        id: setup
+        env:
+          ROLE_ARN: ${{ secrets.AWS_DRIFT_ROLE_ARN }}
+        run: |
+          if [ -z "$ROLE_ARN" ]; then
+            echo "::notice::Drift scan skipped: the AWS_DRIFT_ROLE_ARN secret is not set."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.setup.outputs.ready == 'true'
 
       - uses: actions/setup-python@v5
+        if: steps.setup.outputs.ready == 'true'
         with:
           python-version: "3.12"
 
       - name: Install tfdrift with the AWS extra
+        if: steps.setup.outputs.ready == 'true'
         run: pip install -e '.[aws]'
 
       - name: Configure AWS credentials via OIDC
+        if: steps.setup.outputs.ready == 'true'
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_DRIFT_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
 
       - name: Scan AWS and report drift
+        if: steps.setup.outputs.ready == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
@@ -56,6 +76,7 @@ jobs:
         continue-on-error: true
 
       - name: Persist drift history
+        if: steps.setup.outputs.ready == 'true'
         run: |
           git config user.name "tfdrift-bot"
           git config user.email "tfdrift-bot@users.noreply.github.com"
